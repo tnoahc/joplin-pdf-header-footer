@@ -1,0 +1,19 @@
+# Builds the Joplin plugin (.jpl) and its publish manifest with build.sh.
+# Jobs are tagged "linux" so the project's runner picks them up.
+
+default:
+  tags:
+    - linux
+
+stages:
+  - build
+
+build:
+  stage: build
+  script:
+    - sh build.sh
+  artifacts:
+    name: "pdf-header-footer-$CI_COMMIT_REF_SLUG"
+    paths:
+      - publish/
+    expire_in: 30 days
