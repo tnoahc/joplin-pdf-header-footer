@@ -1,5 +1,7 @@
 # Builds the Joplin plugin (.jpl) and its publish manifest with build.sh.
+# On a version tag (v1.2.3), a GitLab release is created once the build passes.
 # Jobs are tagged "linux" so the project's runner picks them up.
+# The release job needs curl and jq on the runner.
 
 default:
   tags:
@@ -7,6 +9,7 @@ default:
 
 stages:
   - build
+  - release
 
 build:
   stage: build
@@ -17,3 +20,50 @@ build:
     paths:
       - publish/
     expire_in: 30 days
+
+release:
+  stage: release
+  needs: [build]
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/'
+  script:
+    - |
+      set -e
+      version="${CI_COMMIT_TAG#v}"
+      id=$(jq -r .id src/manifest.json)
+      manifest_version=$(jq -r .version src/manifest.json)
+      if [ "$manifest_version" != "$version" ]; then
+        echo "Tag $CI_COMMIT_TAG doesn't match version $manifest_version in src/manifest.json" >&2
+        exit 1
+      fi
+
+      # Upload the build to the package registry so the release can link to it.
+      package_url="$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/pdf-header-footer/$version"
+      for file in "$id.jpl" "$id.json"; do
+        curl --fail-with-body --silent --show-error \
+          --header "JOB-TOKEN: $CI_JOB_TOKEN" \
+          --upload-file "publish/$file" "$package_url/$file"
+        echo
+      done
+
+      # Release notes: this version's section of CHANGELOG.md.
+      notes=$(awk -v v="$version" 'index($0, "## " v " ") == 1 || $0 == "## " v {found=1; next} found && /^## / {exit} found' CHANGELOG.md)
+      [ -n "$notes" ] || notes="See CHANGELOG.md."
+
+      jq -n --arg tag "$CI_COMMIT_TAG" --arg notes "$notes" --arg url "$package_url" --arg id "$id" '{
+        tag_name: $tag,
+        name: $tag,
+        description: $notes,
+        assets: { links: [
+          { name: ($id + ".jpl"), url: ($url + "/" + $id + ".jpl"), link_type: "package" },
+          { name: ($id + ".json"), url: ($url + "/" + $id + ".json"), link_type: "other" }
+        ] }
+      }' > release.json
+
+      curl --fail-with-body --silent --show-error \
+        --header "JOB-TOKEN: $CI_JOB_TOKEN" \
+        --header "Content-Type: application/json" \
+        --data @release.json \
+        "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases"
+      echo
+      echo "Released $CI_COMMIT_TAG"
